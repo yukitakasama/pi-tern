@@ -17,6 +17,15 @@
     "tsp"
   ],
   "type": "module",
+  "bin": {
+    "pi-tern": "src/main.tsx"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE",
+    "pi-tern.cmd"
+  ],
   "scripts": {
     "start": "bun run src/main.tsx",
     "typecheck": "tsc --noEmit",
