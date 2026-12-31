@@ -33,6 +33,8 @@ export type Block =
 			streaming: boolean;
 			startedAt: number;
 			endedAt?: number;
+			/** Token rate while the thought streams (tokens/s, smoothed). */
+			rate?: number;
 	  }
 	| { readonly kind: "tool"; readonly key: string; readonly tool: ToolState }
 	| { readonly kind: "error"; readonly key: string; readonly text: string };
@@ -185,6 +187,9 @@ export class AppState {
 	#replySeq = 0;
 	#promptSeq = 0;
 	#toastSeq = 0;
+	#rateEvents: { at: number; chars: number }[] = [];
+	/** Bumped by reset() so motion keys of a new session never collide with the old transcript's. */
+	generation = 0;
 
 	constructor(cwd: string) {
 		this.cwd = cwd;
@@ -317,6 +322,18 @@ export class AppState {
 		}
 	}
 
+	/** Smoothed token rate over the last two seconds of thinking deltas (~4 chars per token). */
+	#thinkingRate(now: number, chars: number): number {
+		this.#rateEvents.push({ at: now, chars });
+		const cutoff = now - 2000;
+		while (this.#rateEvents.length > 0 && this.#rateEvents[0]!.at < cutoff) this.#rateEvents.shift();
+		let total = 0;
+		for (const entry of this.#rateEvents) total += entry.chars;
+		const first = this.#rateEvents[0]!.at;
+		const span = Math.max(300, now - first);
+		return total / 4 / (span / 1000);
+	}
+
 	#onMessageStart(message: any): boolean {
 		if (!message || typeof message !== "object") return false;
 		if (message.role === "user") {
@@ -366,9 +383,13 @@ export class AppState {
 				else reply.blocks.push({ kind: "text", key, text: event.delta ?? "", streaming: true });
 				return true;
 			case "text_end":
-				if (existing && existing.kind === "text" && typeof event.content === "string") existing.text = event.content;
+				if (existing && existing.kind === "text") {
+					if (typeof event.content === "string") existing.text = event.content;
+					existing.streaming = false;
+				}
 				return true;
 			case "thinking_start":
+				this.#rateEvents = [];
 				if (!existing)
 					reply.blocks.push({
 						kind: "thinking",
@@ -379,19 +400,33 @@ export class AppState {
 					});
 				else if (existing.kind === "thinking") existing.streaming = true;
 				return true;
-			case "thinking_delta":
-				if (existing && existing.kind === "thinking") existing.text += event.delta ?? "";
-				else
-					reply.blocks.push({
-						kind: "thinking",
-						key,
-						text: event.delta ?? "",
-						streaming: true,
-						startedAt: Date.now(),
-					});
+			case "thinking_delta": {
+				const delta = typeof event.delta === "string" ? event.delta : "";
+				const now = Date.now();
+				const block: Extract<Block, { kind: "thinking" }> =
+					existing && existing.kind === "thinking"
+						? existing
+						: (() => {
+								const created: Extract<Block, { kind: "thinking" }> = {
+									kind: "thinking",
+									key,
+									text: "",
+									streaming: true,
+									startedAt: now,
+								};
+								reply.blocks.push(created);
+								return created;
+							})();
+				block.text += delta;
+				if (delta.length > 0) block.rate = this.#thinkingRate(now, delta.length);
 				return true;
+			}
 			case "thinking_end":
-				if (existing && existing.kind === "thinking" && typeof event.content === "string") existing.text = event.content;
+				if (existing && existing.kind === "thinking") {
+					if (typeof event.content === "string") existing.text = event.content;
+					existing.streaming = false;
+					existing.endedAt = Date.now();
+				}
 				return true;
 			case "toolcall_start": {
 				const callId = event.id ?? event.toolCallId ?? event.toolCall?.id;
@@ -631,6 +666,8 @@ export class AppState {
 		this.sessionName = undefined;
 		this.#replySeq = 0;
 		this.#promptSeq = 0;
+		this.#rateEvents = [];
+		this.generation += 1;
 	}
 }
 

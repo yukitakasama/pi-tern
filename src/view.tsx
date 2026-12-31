@@ -8,12 +8,23 @@
  * give pi the same look without a stylesheet of our own.
  */
 import type { JSX, ViewInput } from "@stencil-hq/tern";
+import type { CompletionState } from "./complete.ts";
 import type { FieldState } from "./field.ts";
 import type { AppState, Block, ModelInfo, Reply, Turn } from "./state.ts";
 import { toolNode } from "./tools.tsx";
 
-export const COMPOSER_EDITOR_ID = "dock.composer.line.prompt";
-export const DIALOG_EDITOR_ID = "layer.dialog.body.input";
+export const COMPOSER_EDITOR_ID = "dock.stage.composer.line.prompt";
+/** The dock dialog card and its list / fields, by the keys the dock view uses. */
+const DOCK_DIALOG_CARD_ID = "dock.stage.dialog.card";
+export const DOCK_SELECT_LIST_ID = `${DOCK_DIALOG_CARD_ID}.list`;
+/** The completion popup's list and the id prefix of its item nodes. */
+export const COMPLETION_LIST_ID = "layer.complete.select.list";
+
+/** The node id of the focused field of a dock dialog. */
+export function dialogEditorId(overlay: OverlayState | undefined): string {
+	if (overlay?.kind === "text" && overlay.multiline) return `${DOCK_DIALOG_CARD_ID}.field.input`;
+	return `${DOCK_DIALOG_CARD_ID}.field.form.form-field.input`;
+}
 
 export type OverlayState =
 	| { readonly kind: "models"; readonly query: string; readonly selected: string | undefined }
@@ -73,15 +84,29 @@ function extra(props: Record<string, unknown>): any {
 	return props;
 }
 
+/** A dialog title: its first line is the heading, the rest is a muted detail. */
+function splitTitle(title: string): { head: string; detail?: string } {
+	const newline = title.indexOf("\n");
+	if (newline === -1) return { head: title };
+	const head = title.slice(0, newline).trim();
+	const detail = title.slice(newline + 1).trim();
+	return detail ? { head, detail } : { head };
+}
+
 // ── main region ────────────────────────────────────────────────────────────
 
 function welcomeCard(version: string): JSX.Element {
 	return (
-		<card key="welcome" role="omp.welcome" {...extra({ chatPart: "welcome" })}>
+		<card key="welcome" motionKey="welcome" role="omp.welcome" {...extra({ chatPart: "welcome" })}>
 			<row key="lockup" role="omp.welcome.lockup" align="center" gap="md">
 				<icon key="logo" name="pi-mark" role="omp.welcome.logo" />
 				<col key="mark" role="omp.welcome.mark" gap="none">
-					<text key="wordmark" role="omp.welcome.wordmark" spans={[{ t: "pi", s: "strong" }]} wrap="none" />
+					<text
+						key="wordmark"
+						role="omp.welcome.wordmark"
+						spans={[{ t: "pi", s: "strong", fx: "shimmer" }]}
+						wrap="none"
+					/>
 					<text
 						key="version"
 						role="omp.welcome.version"
@@ -90,12 +115,18 @@ function welcomeCard(version: string): JSX.Element {
 					/>
 				</col>
 			</row>
-			<text
-				key="tip"
-				spans={[{ t: "Ask pi to build, fix or explain anything in this project.", s: "muted" }]}
-				wrap="word"
-			/>
-			<row key="keys" gap="sm" align="center" wrap>
+			<row key="tip" role="omp.welcome.tip" align="start" gap="sm">
+				<icon key="tip-icon" name="lightbulb" role="omp.welcome.tip-icon" />
+				<text
+					key="tip-text"
+					role="omp.welcome.tip-text"
+					spans={[{ t: "Ask pi to build, fix or explain anything in this project.", s: "muted" }]}
+					wrap="word"
+				/>
+			</row>
+			<row key="keys" role="omp.welcome.keys" gap="sm" align="center" wrap>
+				<kbd key="k-slash" keys={["/"]} />
+				<text key="t-slash" spans={[{ t: "commands", s: "muted" }]} />
 				<kbd key="k-enter" keys={["enter"]} />
 				<text key="t-enter" spans={[{ t: "send", s: "muted" }]} />
 				<kbd key="k-esc" keys={["esc"]} />
@@ -107,10 +138,16 @@ function welcomeCard(version: string): JSX.Element {
 	);
 }
 
-function promptBlock(turn: Turn): JSX.Element {
+function promptBlock(turn: Turn, generation: number): JSX.Element {
 	const prompt = turn.prompt!;
 	return (
-		<card key={prompt.key} role="omp.user" tone="user" {...extra({ chatPart: "prompt" })}>
+		<card
+			key={prompt.key}
+			motionKey={`${generation}:${prompt.key}`}
+			role="omp.user"
+			tone="user"
+			{...extra({ chatPart: "prompt", at: prompt.timestamp })}
+		>
 			<md key="md" text={prompt.text} />
 		</card>
 	);
@@ -119,6 +156,7 @@ function promptBlock(turn: Turn): JSX.Element {
 function thinkingBlock(block: Extract<Block, { kind: "thinking" }>): JSX.Element {
 	const now = Date.now();
 	const took = Math.max(0, (block.endedAt ?? (block.streaming ? now : block.startedAt)) - block.startedAt);
+	const rate = block.rate !== undefined ? Math.round(block.rate * 10) / 10 : undefined;
 	return (
 		<section
 			key={block.key}
@@ -136,6 +174,9 @@ function thinkingBlock(block: Extract<Block, { kind: "thinking" }>): JSX.Element
 					<spinner key="spin" style="starburst" role="omp.thinking.spin" />
 					<text key="label" spans={[{ t: "Thinking…", s: "muted" }]} />
 					<elapsed key="time" age={Math.max(0, now - block.startedAt)} format="short" />
+					{rate !== undefined && rate >= 0.05 ? (
+						<rate key="rate" value={rate} unit="tok/s" />
+					) : null}
 				</row>
 			) : (
 				<text key="head" spans={[{ t: `Thought for ${formatSeconds(took)}`, s: "muted" }]} />
@@ -145,24 +186,25 @@ function thinkingBlock(block: Extract<Block, { kind: "thinking" }>): JSX.Element
 	);
 }
 
-function blockNode(block: Block): JSX.Element {
+function blockNode(block: Block, motionKey: string): JSX.Element {
 	if (block.kind === "text") {
-		return <md key={block.key} text={block.text} stream={block.streaming || undefined} />;
+		return <md key={block.key} motionKey={motionKey} text={block.text} stream={block.streaming || undefined} />;
 	}
 	if (block.kind === "thinking") return thinkingBlock(block);
-	if (block.kind === "tool") return toolNode(block.tool, block.key);
+	if (block.kind === "tool") return toolNode(block.tool, block.key, motionKey);
 	return (
-		<card key={block.key} role="omp.assistant.error" tone="error">
+		<card key={block.key} motionKey={motionKey} role="omp.assistant.error" tone="error">
 			<text key="msg" spans={[{ t: block.text, s: "error" }]} wrap="word" />
 		</card>
 	);
 }
 
-function replyBlock(reply: Reply): JSX.Element {
+function replyBlock(reply: Reply, generation: number): JSX.Element {
 	const took = !reply.streaming && reply.endedAt !== undefined ? Math.max(0, reply.endedAt - reply.startedAt) : undefined;
 	return (
 		<col
 			key={reply.key}
+			motionKey={`${generation}:${reply.key}`}
 			role="omp.assistant"
 			{...extra({
 				chatPart: "reply",
@@ -171,7 +213,7 @@ function replyBlock(reply: Reply): JSX.Element {
 				interrupted: reply.aborted ? true : undefined,
 			})}
 		>
-			{reply.blocks.map(blockNode)}
+			{reply.blocks.map(block => blockNode(block, `${generation}:${reply.key}:${block.key}`))}
 		</col>
 	);
 }
@@ -180,12 +222,18 @@ function mainRegion(state: AppState, version: string): JSX.Element {
 	const children: JSX.Element[] = [];
 	if (state.turns.length === 0 && !state.running) children.push(welcomeCard(version));
 	for (const turn of state.turns) {
-		if (turn.prompt) children.push(promptBlock(turn));
-		for (const reply of turn.replies) children.push(replyBlock(reply));
+		if (turn.prompt) children.push(promptBlock(turn, state.generation));
+		for (const reply of turn.replies) children.push(replyBlock(reply, state.generation));
 	}
 	if (state.banner) {
 		children.push(
-			<text key="banner" role="omp.notice.error" spans={[{ t: state.banner, s: "error" }]} wrap="word" />,
+			<text
+				key="banner"
+				motionKey="banner"
+				role="omp.notice.error"
+				spans={[{ t: state.banner, s: "error" }]}
+				wrap="word"
+			/>,
 		);
 	}
 	if (state.toast) {
@@ -201,9 +249,13 @@ function mainRegion(state: AppState, version: string): JSX.Element {
 			/>,
 		);
 	}
+	// A real container (the region root draws no element of its own) so the layout transition applies:
+	// new messages and blocks fade in, and content pushed by a fold or a growing block glides.
 	return (
 		<col key="main">
-			{children}
+			<col key="body" transition="layout">
+				{children}
+			</col>
 		</col>
 	);
 }
@@ -214,12 +266,19 @@ function workingRow(state: AppState): JSX.Element | null {
 	if (!state.running && !state.compacting) return null;
 	const age = state.runStartedAt !== undefined ? Math.max(0, Date.now() - state.runStartedAt) : 0;
 	const label = state.compacting ? "Compacting context…" : "Working";
+	const verb = state.compacting ? "Cancel" : "Stop";
 	return (
 		<row key="working" role="omp.working" {...extra({ chatPart: "working" })} align="center" gap="sm">
 			<spinner key="spinner" style="starburst" tone="accent" />
 			{!state.compacting ? <elapsed key="elapsed" age={age} format="short" /> : null}
 			<text key="sep" text="·" role="omp.working.sep" />
-			<shimmer key="label" text={label} mode="classic" role="omp.working.label" />
+			<shimmer
+				key="label"
+				spans={[{ t: label, s: "muted" }]}
+				mode="classic"
+				palette={{ low: "dim", mid: "muted", high: "accent" }}
+				role="omp.working.label"
+			/>
 			<row key="fill" grow={1} />
 			{state.compacting ? <progress key="progress" value={undefined} /> : null}
 			<row
@@ -227,11 +286,11 @@ function workingRow(state: AppState): JSX.Element | null {
 				role="omp.working.stop"
 				gap="xs"
 				align="center"
-				title="Stop  esc"
+				title={`${verb}  esc`}
 				actions={{ click: "interrupt" }}
 			>
 				<kbd key="kbd" keys={["esc"]} />
-				<text key="text" text="Stop" />
+				<text key="text" text={verb} />
 			</row>
 		</row>
 	);
@@ -318,7 +377,7 @@ function extrasStatus(state: AppState): JSX.Element | null {
 	);
 }
 
-function composerRegion(state: AppState): JSX.Element {
+function composerRegion(state: AppState, dialogOpen: boolean): JSX.Element {
 	const model = state.model;
 	const modelLabel = model ? (model.name ?? model.id) : "no model";
 	const level = state.thinkingLevel;
@@ -370,8 +429,28 @@ function composerRegion(state: AppState): JSX.Element {
 			/>,
 		);
 	}
+	barChildren.push(
+		state.running ? (
+			<text
+				key="stop"
+				role="omp.composer.stop"
+				text="Stop"
+				tone="error"
+				title="Stop  esc"
+				actions={{ click: "interrupt" }}
+			/>
+		) : (
+			<kbd key="send" role="omp.composer.send" keys={["enter"]} title="Send  ⏎" actions={{ click: "submit" }} />
+		),
+	);
 	return (
-		<col key="composer" role="omp.editor" {...extra({ composerPart: "composer" })}>
+		<col
+			key="composer"
+			motionKey="composer"
+			role="omp.editor"
+			tone={state.running ? "pending" : undefined}
+			{...extra({ composerPart: "composer", folded: dialogOpen ? true : undefined })}
+		>
 			{contextMeter(state)}
 			<row key="line" role="omp.composer.line" align="start" gap="sm">
 				<editor
@@ -390,14 +469,197 @@ function composerRegion(state: AppState): JSX.Element {
 	);
 }
 
-function dockRegion(state: AppState): JSX.Element {
+// ── dock dialogs (select / confirm / input / editor) ───────────────────────
+
+function selectDialog(overlay: Extract<OverlayState, { kind: "select" }>): JSX.Element {
+	const visible = visibleOptions(overlay.options, overlay.query);
+	const { head, detail } = splitTitle(overlay.title);
+	const selected =
+		overlay.selected && visible.some(option => option.id === overlay.selected)
+			? overlay.selected
+			: visible[0]?.id;
+	return (
+		<col key="card" role="omp.overlay.hook-select">
+			<col key="head" role="omp.hook-select.head" gap="xs">
+				<row key="line" align="baseline" gap="md">
+					<text key="title" role="omp.hook-select.title" grow={1} wrap="word" spans={[{ t: head }]} />
+				</row>
+				{detail ? (
+					<text key="detail" role="omp.hook-select.detail" wrap="word" spans={[{ t: detail }]} />
+				) : null}
+			</col>
+			<list
+				key="list"
+				role="omp.hook-select.options"
+				selected={selected !== undefined ? `${DOCK_SELECT_LIST_ID}.o${selected}` : undefined}
+				empty="No matching options"
+				max={{ lines: 8 }}
+			>
+				{visible.map(option => (
+					<item key={`o${option.id}`} label={option.value} />
+				))}
+			</list>
+			{overlay.query ? (
+				<text key="search" spans={[{ t: "Search: ", s: "dim" }, { t: overlay.query }]} wrap="none" />
+			) : null}
+		</col>
+	);
+}
+
+function confirmDialog(overlay: Extract<OverlayState, { kind: "confirm" }>): JSX.Element {
+	const { head, detail } = splitTitle(overlay.title);
+	const detailText = [detail, overlay.message].filter(Boolean).join("\n");
+	return (
+		<col key="card" role="omp.overlay.hook-confirm">
+			<col key="head" role="omp.hook-select.head" gap="xs">
+				<text key="title" role="omp.hook-select.title" grow={1} wrap="word" spans={[{ t: head }]} />
+				{detailText ? (
+					<text key="detail" role="omp.hook-select.detail" wrap="word" spans={[{ t: detailText }]} />
+				) : null}
+			</col>
+			<row key="actions" role="omp.actions" align="center" gap="sm">
+				<spacer key="spacer" grow={1} />
+				<button key="no" role="omp.btn" text="No" keys={["escape"]} actions={{ click: "dialog.no" }} />
+				<button
+					key="yes"
+					role="omp.btn"
+					text="Yes"
+					variant="primary"
+					keys={["enter"]}
+					actions={{ click: "dialog.yes" }}
+				/>
+			</row>
+		</col>
+	);
+}
+
+function inputDialog(
+	overlay: Extract<OverlayState, { kind: "text" }>,
+	field: FieldState,
+): JSX.Element {
+	const { head, detail } = splitTitle(overlay.title);
+	return (
+		<col key="card" role="omp.overlay.hook-input">
+			<col key="head" role="omp.hook-input.head" gap="xs">
+				<row key="line" align="baseline" gap="md">
+					<text key="title" role="omp.hook-input.title" grow={1} wrap="word" spans={[{ t: head }]} />
+				</row>
+				{detail ? (
+					<text key="detail" role="omp.hook-input.detail" wrap="word" spans={[{ t: detail }]} />
+				) : null}
+			</col>
+			<col key="field" role="omp.hook-input.field">
+				<col key="form" role="omp.form" gap="md">
+					<col key="form-field" role="omp.form.field" gap="sm">
+						<input
+							key="input"
+							prompt="> "
+							placeholder={overlay.placeholder}
+							sendable={false}
+							text={field.text}
+							cursor={field.cursor}
+						/>
+					</col>
+				</col>
+			</col>
+			<row key="actions" role="omp.actions" align="center" gap="sm">
+				<spacer key="spacer" grow={1} />
+				<button key="cancel" role="omp.btn" text="Cancel" keys={["escape"]} actions={{ click: "dialog.cancel" }} />
+				<button
+					key="submit"
+					role="omp.btn"
+					text="Submit"
+					variant="primary"
+					keys={["enter"]}
+					actions={{ click: "dialog.submit" }}
+				/>
+			</row>
+		</col>
+	);
+}
+
+function editorDialog(
+	overlay: Extract<OverlayState, { kind: "text" }>,
+	field: FieldState,
+): JSX.Element {
+	const { head, detail } = splitTitle(overlay.title);
+	return (
+		<col key="card" role="omp.overlay.hook-editor">
+			<col key="head" role="omp.hook-editor.head" gap="xs">
+				<text key="title" role="omp.hook-editor.title" wrap="word" spans={[{ t: head }]} />
+				{detail ? (
+					<text key="detail" role="omp.hook-editor.detail" wrap="word" spans={[{ t: detail }]} />
+				) : null}
+			</col>
+			<col key="field" role="omp.hook-editor.field">
+				<editor
+					key="input"
+					text={field.text}
+					cursor={field.cursor}
+					placeholder={overlay.placeholder ?? "Type your answer"}
+					sendable={false}
+					maxLines={10}
+				/>
+			</col>
+			<row key="actions" role="omp.actions" align="center" gap="sm">
+				<spacer key="spacer" grow={1} />
+				<button key="cancel" role="omp.btn" text="Cancel" keys={["escape"]} actions={{ click: "dialog.cancel" }} />
+				<button
+					key="submit"
+					role="omp.btn"
+					text="Submit"
+					variant="primary"
+					keys={["enter"]}
+					actions={{ click: "dialog.submit" }}
+				/>
+			</row>
+		</col>
+	);
+}
+
+/** The dialog shown in the dock over the composer, when the overlay is one of the non-sheet dialogs. */
+function dockDialog(
+	overlay: OverlayState | undefined,
+	dialog: FieldState | undefined,
+): JSX.Element | null {
+	if (!overlay) return null;
+	switch (overlay.kind) {
+		case "select":
+			return selectDialog(overlay);
+		case "confirm":
+			return confirmDialog(overlay);
+		case "text":
+			return overlay.multiline
+				? editorDialog(overlay, dialog ?? { text: "", cursor: 0, undo: [] })
+				: inputDialog(overlay, dialog ?? { text: "", cursor: 0, undo: [] });
+		default:
+			return null;
+	}
+}
+
+function dockRegion(state: AppState, overlay: OverlayState | undefined, dialog: FieldState | undefined): JSX.Element {
 	const children: JSX.Element[] = [];
 	const working = workingRow(state);
 	if (working) children.push(working);
 	const queue = queueRow(state);
 	if (queue) children.push(queue);
 	children.push(...widgetLines(state.widgets, "aboveEditor"));
-	children.push(composerRegion(state));
+
+	const dialogNode = dockDialog(overlay, dialog);
+	const stage: JSX.Element[] = [];
+	if (dialogNode) {
+		stage.push(
+			<col key="dialog" role="omp.dock.dialog" motionKey="dialog">
+				{dialogNode}
+			</col>,
+		);
+	}
+	stage.push(composerRegion(state, dialogNode !== null));
+	children.push(
+		<col key="stage" transition="layout">
+			{stage}
+		</col>,
+	);
 	children.push(...widgetLines(state.widgets, "belowEditor"));
 	return (
 		<col key="dock">
@@ -406,7 +668,7 @@ function dockRegion(state: AppState): JSX.Element {
 	);
 }
 
-// ── layer region (overlays) ────────────────────────────────────────────────
+// ── layer region (sheets and the completion popup) ─────────────────────────
 
 function modelPicker(overlay: Extract<OverlayState, { kind: "models" }>, state: AppState): JSX.Element {
 	const visible = visibleModels(state, overlay.query);
@@ -449,77 +711,39 @@ function modelPicker(overlay: Extract<OverlayState, { kind: "models" }>, state: 
 	);
 }
 
-function selectPicker(overlay: Extract<OverlayState, { kind: "select" }>): JSX.Element {
-	const visible = visibleOptions(overlay.options, overlay.query);
-	const items = visible.map(option => ({ id: option.id, label: option.value }));
-	const order = items.map(item => item.id);
-	const selected = overlay.selected && items.some(item => item.id === overlay.selected)
-		? overlay.selected
-		: (items[0]?.id ?? undefined);
+/** The `/command` popup: Tern's omp autocomplete overlay anchored at the editor caret. */
+function completionPopup(completion: CompletionState): JSX.Element {
+	const mark = completion.prefix.slice(1).toLowerCase();
+	const items = completion.items.map((item, index) => {
+		const name = item.name;
+		const at = mark === "" ? -1 : name.toLowerCase().indexOf(mark, 1);
+		const spans =
+			at > 0
+				? [
+						...(at > 0 ? [{ t: name.slice(0, at) }] : []),
+						{ s: "mark", t: name.slice(at, at + mark.length) },
+						...(at + mark.length < name.length ? [{ t: name.slice(at + mark.length) }] : []),
+					]
+				: [{ t: name }];
+		return (
+			<item
+				key={`c${index}`}
+				icon={item.icon}
+				label={spans as any}
+				detail={item.description ? [{ t: item.description, s: "muted" }] : undefined}
+			/>
+		);
+	});
+	const selected =
+		completion.items[completion.selected] !== undefined
+			? `${COMPLETION_LIST_ID}.c${completion.selected}`
+			: undefined;
 	return (
-		<picker
-			key="dialog"
-			size="md"
-			title={overlay.title}
-			noun="options"
-			query={overlay.query}
-			placeholder="Search…"
-			items={items}
-			order={order}
-			selected={selected}
-			empty="No matching options"
-			actions={[
-				{ id: "close", label: "Cancel", keys: ["esc"] },
-				{ id: "use", label: "Select", keys: ["enter"], primary: true },
-			]}
-		/>
-	);
-}
-
-function confirmOverlay(overlay: Extract<OverlayState, { kind: "confirm" }>): JSX.Element {
-	return (
-		<overlay key="dialog" role="omp.overlay.confirm" modal size="sm" head={overlay.title} icon="help">
-			<col key="body" gap="md">
-				{overlay.message ? <text key="message" text={overlay.message} wrap="word" /> : null}
-				<row key="buttons" gap="sm" justify="end">
-					<button key="no" variant="default" keys={["esc"]} actions={{ click: "dialog.no" }}>
-						{"No"}
-					</button>
-					<button key="yes" variant="primary" keys={["enter"]} actions={{ click: "dialog.yes" }}>
-						{"Yes"}
-					</button>
-				</row>
-			</col>
-		</overlay>
-	);
-}
-
-function textOverlay(overlay: Extract<OverlayState, { kind: "text" }>, dialog: FieldState | undefined): JSX.Element {
-	const field = dialog ?? { text: "", cursor: 0, undo: [] };
-	const body = overlay.multiline ? (
-		<editor
-			key="input"
-			text={field.text}
-			cursor={field.cursor}
-			placeholder={overlay.placeholder}
-			sendable
-			maxLines={10}
-		/>
-	) : (
-		<input key="input" text={field.text} cursor={field.cursor} placeholder={overlay.placeholder} sendable />
-	);
-	return (
-		<overlay key="dialog" role="omp.overlay.dialog" modal size="md" head={overlay.title} icon="help">
-			<col key="body" gap="md">
-				{body}
-				<row key="buttons" gap="sm" justify="end">
-					<button key="cancel" variant="default" keys={["esc"]} actions={{ click: "dialog.cancel" }}>
-						{"Cancel"}
-					</button>
-					<button key="submit" variant="primary" keys={["enter"]} actions={{ click: "dialog.submit" }}>
-						{"Submit"}
-					</button>
-				</row>
+		<overlay key="complete" role="omp.autocomplete" anchor={{ caret: COMPOSER_EDITOR_ID }}>
+			<col key="select" role="omp.select">
+				<list key="list" selected={selected} empty="No matching commands" max={{ lines: 9 }}>
+					{items}
+				</list>
 			</col>
 		</overlay>
 	);
@@ -527,28 +751,16 @@ function textOverlay(overlay: Extract<OverlayState, { kind: "text" }>, dialog: F
 
 function layerRegion(
 	overlay: OverlayState | undefined,
+	completion: CompletionState | undefined,
 	state: AppState,
-	dialog: FieldState | undefined,
 ): JSX.Element | undefined {
-	if (!overlay) return undefined;
-	let child: JSX.Element;
-	switch (overlay.kind) {
-		case "models":
-			child = modelPicker(overlay, state);
-			break;
-		case "select":
-			child = selectPicker(overlay);
-			break;
-		case "confirm":
-			child = confirmOverlay(overlay);
-			break;
-		case "text":
-			child = textOverlay(overlay, dialog);
-			break;
-	}
+	const nodes: JSX.Element[] = [];
+	if (overlay?.kind === "models") nodes.push(modelPicker(overlay, state));
+	if (completion && !overlay) nodes.push(completionPopup(completion));
+	if (nodes.length === 0) return undefined;
 	return (
 		<col key="layer">
-			{child}
+			{nodes}
 		</col>
 	);
 }
@@ -560,11 +772,12 @@ export function buildView(
 	overlay: OverlayState | undefined,
 	dialog: FieldState | undefined,
 	version: string,
+	completion?: CompletionState,
 ): ViewInput {
-	const layer = layerRegion(overlay, state, dialog);
+	const layer = layerRegion(overlay, completion, state);
 	return {
 		main: mainRegion(state, version),
-		dock: dockRegion(state),
+		dock: dockRegion(state, overlay, dialog),
 		...(layer ? { layer } : {}),
 	};
 }

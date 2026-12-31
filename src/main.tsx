@@ -29,12 +29,15 @@ import {
 	newField,
 	type FieldState,
 } from "./field.ts";
+import { allCommands, matchCommands, slashContext, type CompletionState } from "./complete.ts";
 import { PiRpc } from "./rpc.ts";
 import { AppState, messageText } from "./state.ts";
 import {
 	buildView,
+	COMPLETION_LIST_ID,
 	COMPOSER_EDITOR_ID,
-	DIALOG_EDITOR_ID,
+	dialogEditorId,
+	DOCK_SELECT_LIST_ID,
 	modelKey,
 	visibleModels,
 	visibleOptions,
@@ -124,6 +127,8 @@ surface.stylesheet(
 
 let overlay: OverlayState | undefined;
 let focused: "composer" | "dialog" | "overlay" = "composer";
+let completion: CompletionState | undefined;
+let dismissedCompletionKey: string | undefined;
 let dialogField: FieldState = newField();
 type DialogRequest = {
 	readonly id: string;
@@ -158,13 +163,50 @@ function composerField(): FieldState {
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let lastRenderError: string | undefined;
 
+/**
+ * Recompute the slash-command popup from the draft and caret. Runs before every
+ * render (and before a key is routed) so the list is always current; a prefix
+ * that did not change keeps the highlighted row.
+ */
+function syncCompletion(): void {
+	if (overlay) {
+		completion = undefined;
+		return;
+	}
+	const ctx = slashContext(state.draft, state.cursor);
+	if (!ctx) {
+		completion = undefined;
+		dismissedCompletionKey = undefined;
+		return;
+	}
+	const key = `${state.cursor}\u0000${state.draft}`;
+	if (dismissedCompletionKey === key) {
+		completion = undefined;
+		return;
+	}
+	if (dismissedCompletionKey !== undefined) dismissedCompletionKey = undefined;
+	const items = matchCommands(allCommands(state.commands), ctx.prefix);
+	if (items.length === 0) {
+		completion = undefined;
+		return;
+	}
+	const same = completion !== undefined && completion.prefix === ctx.prefix && completion.from === ctx.from;
+	completion = {
+		items,
+		prefix: ctx.prefix,
+		from: ctx.from,
+		selected: same ? Math.min(completion!.selected, items.length - 1) : 0,
+	};
+}
+
 function renderNow(): void {
 	if (renderTimer) {
 		clearTimeout(renderTimer);
 		renderTimer = undefined;
 	}
+	syncCompletion();
 	try {
-		surface.render(buildView(state, overlay, dialogField, VERSION));
+		surface.render(buildView(state, overlay, dialogField, VERSION, completion));
 		lastRenderError = undefined;
 	} catch (error) {
 		const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -177,6 +219,7 @@ function renderNow(): void {
 }
 
 function scheduleRender(immediate = false): void {
+	syncCompletion();
 	if (immediate) {
 		renderNow();
 		return;
@@ -200,7 +243,7 @@ function focusComposer(): void {
 function focusDialog(): void {
 	focused = "dialog";
 	try {
-		surface.focus(DIALOG_EDITOR_ID);
+		surface.focus(dialogEditorId(overlay));
 	} catch (error) {
 		debug("focus dialog failed", error);
 	}
@@ -218,6 +261,7 @@ function blurFields(): void {
 function openOverlay(next: OverlayState | undefined): void {
 	debug("overlay", next ? next.kind : "none");
 	overlay = next;
+	if (next) completion = undefined;
 	renderNow();
 	if (!next) {
 		focusComposer();
@@ -473,6 +517,12 @@ function selectedModel(ov: Extract<OverlayState, { kind: "models" }>): string | 
 	return visible[0];
 }
 
+/** The option id of a `list` item node (`…list.o<id>`). */
+function optionIdFromItem(itemId: string): string | undefined {
+	const match = /\.o(.+)$/.exec(itemId);
+	return match ? match[1] : undefined;
+}
+
 function selectedOption(ov: Extract<OverlayState, { kind: "select" }>): { id: string; value: string } | undefined {
 	const visible = visibleOptions(ov.options, ov.query);
 	if (ov.selected) {
@@ -541,6 +591,24 @@ async function newSession(): Promise<void> {
 	} catch (error) {
 		debug("new_session failed", error);
 	}
+}
+
+// ── slash completion ───────────────────────────────────────────────────────
+
+/** Whether the insertion point is at the end of `/…` and the command can run on Enter. */
+function applyCompletion(run: boolean): void {
+	const current = completion;
+	if (!current) return;
+	const item = current.items[current.selected];
+	if (!item) return;
+	const value = `${item.name} `;
+	const from = current.from;
+	const to = Math.min(state.cursor, state.draft.length);
+	state.replaceRange(from, to, value, from + value.length);
+	completion = undefined;
+	dismissedCompletionKey = undefined;
+	scheduleRender(true);
+	if (run) void submitPrompt(state.draft);
 }
 
 // ── submitting prompts ─────────────────────────────────────────────────────
@@ -828,6 +896,30 @@ function handlePickerKey(ov: OverlayState, key: Key): void {
 function handleComposerKey(key: Key): void {
 	const cf = composerField();
 	const name = key.name;
+	syncCompletion();
+	if (completion) {
+		const count = completion.items.length;
+		if (name === "up" || name === "down") {
+			const delta = name === "up" ? -1 : 1;
+			completion = { ...completion, selected: (completion.selected + delta + count) % count };
+			scheduleRender(true);
+			return;
+		}
+		if (name === "tab") {
+			applyCompletion(false);
+			return;
+		}
+		if (name === "enter" && !key.shift) {
+			applyCompletion(true);
+			return;
+		}
+		if (name === "escape") {
+			dismissedCompletionKey = `${state.cursor}\u0000${state.draft}`;
+			completion = undefined;
+			scheduleRender(true);
+			return;
+		}
+	}
 	if (name === "escape") {
 		if (state.running) void abort();
 		else if (state.draft !== "") {
@@ -907,6 +999,9 @@ function handleAction(event: Record<string, any>): void {
 		case "interrupt":
 			void abort();
 			break;
+		case "submit":
+			void submitPrompt(state.draft);
+			break;
 		case "status.refresh":
 			void refreshStats();
 			break;
@@ -969,9 +1064,9 @@ function handleEvent(event: Record<string, any>): void {
 		}
 		case "focus": {
 			if (typeof event.id === "string") {
-				if (event.id === DIALOG_EDITOR_ID && overlay?.kind === "text") {
+				if (event.id === dialogEditorId(overlay) && overlay?.kind === "text") {
 					try {
-						surface.focus(DIALOG_EDITOR_ID);
+						surface.focus(dialogEditorId(overlay));
 					} catch {}
 					focused = "dialog";
 				} else if (event.id === COMPOSER_EDITOR_ID) {
@@ -984,18 +1079,40 @@ function handleEvent(event: Record<string, any>): void {
 			break;
 		}
 		case "select": {
+			if (completion && event.id === COMPLETION_LIST_ID && typeof event.item === "string") {
+				const match = /\.c(\d+)$/.exec(event.item);
+				const index = match ? Number(match[1]) : -1;
+				if (index >= 0 && index < completion.items.length) {
+					completion = { ...completion, selected: index };
+					scheduleRender(true);
+				}
+				break;
+			}
 			const ov = overlay;
 			if (!ov || typeof event.item !== "string") break;
 			if (ov.kind === "models") openOverlay({ ...ov, selected: event.item });
-			else if (ov.kind === "select") openOverlay({ ...ov, selected: event.item });
+			else if (ov.kind === "select" && event.id === DOCK_SELECT_LIST_ID) {
+				const id = optionIdFromItem(event.item);
+				if (id !== undefined) openOverlay({ ...ov, selected: id });
+			}
 			break;
 		}
 		case "activate": {
+			if (completion && event.id === COMPLETION_LIST_ID && typeof event.item === "string") {
+				const match = /\.c(\d+)$/.exec(event.item);
+				const index = match ? Number(match[1]) : -1;
+				if (index >= 0 && index < completion.items.length) {
+					completion = { ...completion, selected: index };
+					applyCompletion(true);
+				}
+				break;
+			}
 			const ov = overlay;
 			if (!ov || typeof event.item !== "string") break;
 			if (ov.kind === "models") void pickModel(event.item);
 			else if (ov.kind === "select") {
-				const option = visibleOptions(ov.options, ov.query).find(o => o.id === event.item);
+				const id = event.id === DOCK_SELECT_LIST_ID ? optionIdFromItem(event.item) : event.item;
+				const option = visibleOptions(ov.options, ov.query).find(o => o.id === id);
 				if (option) respondDialog({ value: option.value });
 			}
 			break;

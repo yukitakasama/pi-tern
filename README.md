@@ -55,7 +55,9 @@ alias pi=pi-tern            # 只有 Tern 里是漂亮界面，其它终端还�
 
 ## 功能
 
-- 对话流：用户气泡（`card role=omp.user chatPart=prompt`）、助手回复（`col role=omp.assistant chatPart=reply`）、思考（`section chatPart=thought`，流式时是 `omp.thinking.live`）、流式 Markdown（`md stream`）
+- 对话流：用户气泡（`card role=omp.user chatPart=prompt`）、助手回复（`col role=omp.assistant chatPart=reply`）、思考（`section chatPart=thought`，流式时是 `omp.thinking.live`，带 spinner、实时秒表和 `tok/s`）、流式 Markdown（`md stream`，由 Tern 的 `pace` 能力逐字打出）
+- 布局动效：对话与输入区各是一个 `transition="layout"` 容器，节点带 `motionKey`；新消息淡入、折叠/展开与流式增长推动下方内容时平滑滑移（200ms，跟随系统的“减少动态效果”设置）
+- 斜杠命令弹窗：在输入框里以 `/` 开头即弹出 Tern 原生 `overlay role=omp.autocomplete`，锚定在光标处（与 omp 同一个组件）；列出内置命令 + pi 的扩展命令/提示模板/skills，支持模糊匹配、高亮、↑↓ 选择，Tab 或 Enter 补全，Esc 关闭
 - 工具卡片：`tool` 节点，内置 presenter 覆盖 `bash / read / edit / write / grep / glob / find / ls` 及通用兜底（`code` / `diff` / `ansi` 正文）；diff 自动统计 `+N −N`，折叠与展开、悬停复制由 Tern 负责
 - 工作折叠：连续的工具调用会被 Tern 的 *Fold work* 自动归到「Worked for …」下面
 - 输入框：`composerPart=composer` 的 dock 编辑器，原生选区/剪贴板/IME（`edit`/`undo`/`send` 能力），Shift+Enter 换行
@@ -80,6 +82,8 @@ alias pi=pi-tern            # 只有 Tern 里是漂亮界面，其它终端还�
 | ⌘Z / Ctrl+Z | 撤销输入（Tern 的 `undo` 事件） |
 | Ctrl+O | 展开/折叠（使用 Tern 原生交互） |
 | 点击工具头 / 卡片 | 展开折叠（Tern 原生） |
+| `/` | 输入 `/` 在光标上方弹出命令面板 |
+| Tab | 命令面板打开时补全选中的命令（不发送） |
 
 斜杠命令（发往 pi 之前由 pi-tern 拦截）：
 
@@ -91,7 +95,9 @@ alias pi=pi-tern            # 只有 Tern 里是漂亮界面，其它终端还�
 | `/abort` | 中止当前运行 |
 | `/quit`、`/exit` | 退出 |
 
-其它 `/xxx` 原样发给 pi（由 pi 的扩展命令、prompt 模板、skill 处理）。
+其它 `/xxx` 原样发给 pi（由 pi 的扩展命令、prompt 模板、skill 处理），都可以在 `/` 弹窗里搜到。
+
+扩展的 `ctx.ui.select` / `confirm` / `input` / `editor` 弹窗现在按 omp 的样子画在 dock 里、盖在收起的输入框上方（`omp.dock.dialog`，`transition="layout"` 滑入滑出），字段仍是 Tern 原生 `input`/`editor`；`select` 用可点可键选的原生 `list`。
 
 ## 结构
 

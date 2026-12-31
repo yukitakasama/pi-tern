@@ -78,7 +78,9 @@ interface Presentation {
 	exit?: number;
 	note?: string;
 	frame?: "card" | "inline";
-	preview?: { lines: number } | { tail: number };
+	preview?: { lines: number } | { tail: number } | "children";
+	/** The body grows while the tool runs, so the card stays open until it settles (like omp's edit/write). */
+	streamsBody?: boolean;
 	children: JSX.Element[];
 }
 
@@ -107,7 +109,9 @@ function bashLike(tool: ToolState, args: Record<string, any>, output: string, ru
 	const command = str(args.command) ?? str(args.cmd) ?? str(args.script);
 	const children: JSX.Element[] = [];
 	if (output) {
-		children.push(<ansi key="output" role="omp.tool.bash.output" follow text={output} />);
+		children.push(
+			<ansi key="output" role="omp.tool.bash.output" follow preview={{ lines: 10 }} text={output} />,
+		);
 	} else if (!running) {
 		children.push(emptyNote());
 	}
@@ -118,7 +122,7 @@ function bashLike(tool: ToolState, args: Record<string, any>, output: string, ru
 		exit: tool.exitCode !== undefined && tool.exitCode !== 0 ? tool.exitCode : undefined,
 		note: tool.isError && tool.exitCode === undefined ? firstLine(output) || "failed" : undefined,
 		frame: "inline",
-		preview: { tail: 8 },
+		preview: "children",
 		children,
 	};
 }
@@ -180,6 +184,7 @@ function editLike(tool: ToolState, args: Record<string, any>, output: string, ru
 		target: path,
 		targetKind: "path",
 		meta: meta.length ? meta : undefined,
+		streamsBody: true,
 		preview: { lines: 16 },
 		children,
 	};
@@ -204,6 +209,7 @@ function writeLike(_tool: ToolState, args: Record<string, any>, output: string, 
 		target: path,
 		targetKind: "path",
 		meta: meta.length ? meta : undefined,
+		streamsBody: true,
 		preview: { lines: 10 },
 		children,
 	};
@@ -272,7 +278,14 @@ function generic(tool: ToolState, args: Record<string, any>, output: string, run
 	}
 	const children: JSX.Element[] = [];
 	if (output) {
-		children.push(<ansi key="out" text={outline(output, 200, 20000)} follow={running || undefined} />);
+		children.push(
+			<ansi
+				key="out"
+				text={outline(output, 200, 20000)}
+				follow
+				preview={{ lines: 10 }}
+			/>,
+		);
 	} else if (!running) {
 		children.push(emptyNote());
 	}
@@ -318,12 +331,13 @@ function present(tool: ToolState): Presentation {
 }
 
 /** One `tool` node for a pi tool call. */
-export function toolNode(tool: ToolState, key: string) {
+export function toolNode(tool: ToolState, key: string, motionKey?: string) {
 	const presentation = present(tool);
 	const running = tool.status === "pending" || tool.status === "running";
 	const startedAt = tool.startedAt ?? tool.callAt;
 	const props: Record<string, any> = {
 		key,
+		...(motionKey ? { motionKey } : {}),
 		name: tool.name,
 		role: `omp.tool.${tool.name}`,
 		status: tool.status,
@@ -347,7 +361,8 @@ export function toolNode(tool: ToolState, key: string) {
 	}
 	if (presentation.children.length > 0) {
 		props.collapsible = true;
-		props.collapsed = true;
+		// A body that grows while the call runs stays open until the call settles, as omp's does.
+		props.collapsed = !(running && presentation.streamsBody === true);
 		props.preview = presentation.preview ?? { lines: 10 };
 	}
 	return node("tool", props, presentation.children);
