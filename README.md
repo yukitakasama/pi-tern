@@ -53,6 +53,10 @@ alias pi=pi-tern            # 只有 Tern 里是漂亮界面，其它终端还�
 
 调试日志：设置环境变量 `PI_TERN_DEBUG=1`（写到 `cwd/pi-tern.log`），或在工作目录放一个 `.debug` 文件。
 
+## 更新记录
+
+见 [CHANGELOG.md](./CHANGELOG.md)。
+
 ## 功能
 
 - 对话流：用户气泡（`card role=omp.user chatPart=prompt`）、助手回复（`col role=omp.assistant chatPart=reply`）、思考（`section chatPart=thought`，流式时是 `omp.thinking.live`，带 spinner、实时秒表和 `tok/s`）、流式 Markdown（`md stream`，由 Tern 的 `pace` 能力逐字打出）
