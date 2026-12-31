@@ -1,0 +1,32 @@
+{
+  "name": "pi-tern",
+  "version": "0.1.0",
+  "description": "Tern-native front end for pi (Tern Surface Protocol)",
+  "license": "MIT",
+  "author": "yuki (https://github.com/yukitakasama)",
+  "homepage": "https://github.com/yukitakasama/pi-tern#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yukitakasama/pi-tern.git"
+  },
+  "keywords": [
+    "pi",
+    "tern",
+    "tui",
+    "coding-agent",
+    "tsp"
+  ],
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/main.tsx",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@stencil-hq/tern": "^1.0.8"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.4",
+    "typescript": "^5.9.3"
+  }
+}

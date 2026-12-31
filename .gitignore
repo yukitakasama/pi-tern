@@ -1,0 +1,6 @@
+node_modules/
+pi-tern.log
+.debug
+shots/
+*.png
+test/messages.json
