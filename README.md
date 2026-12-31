@@ -6,23 +6,50 @@ pi 在 Tern 里的原生前端。它是一个小小的包装器：把 `pi --mode
 
 因为节点使用和 omp 相同的语义词汇（`chat: true`、`role: "omp.session"`、`chatPart: prompt/reply/thought/working`、`composerPart: composer/model/effort/usage`、`tool` / `code` / `diff` / `md` 节点），Tern 内置的 `omp-*.css` 样式表、用户选的聊天风格（Reader / Spine / Console）和 omp 主题会直接套上来，**不需要自己写 CSS，也不需要改 pi**。
 
+## 安装
+
+前置：**Tern**、**pi**（`@earendil-works/pi-coding-agent`，`pi` 在 PATH 上）、**Bun ≥ 1.4**（`bun --version`）。
+
+全局安装（推荐，一条命令，依赖 `@stencil-hq/tern` 会自动装好）：
+
+```sh
+npm install -g github:yukitakasama/pi-tern
+# 或者
+bun add -g github:yukitakasama/pi-tern
+```
+
+> Windows 上 `bun add -g` 的 shim 放在 `%USERPROFILE%\.bun\bin`，需要把这个目录加进 PATH；`npm install -g` 直接落在现有的 npm 全局目录里，无需再改 PATH。
+>
+> 安装完成后运行 `pi-tern --help`，能看到用法说明就成功了。
+
+从源码（改代码时用）：
+
+```sh
+git clone https://github.com/yukitakasama/pi-tern
+cd pi-tern
+bun install
+bun run src/main.tsx --help     # 或 npm link / bun link 挂到全局
+```
+
 ## 运行
 
-```sh
-# 在 Tern 的窗格里，cwd 就是 pi 的工作目录
-bun run D:/Project/pi-tern/src/main.tsx
-
-# 参数全部透传给 pi（--continue / --resume / --model / -e ...）
-bun run D:/Project/pi-tern/src/main.tsx --continue -e ./my-extension.ts
-```
-
-或者把 `pi-tern.cmd` 所在目录加到 PATH，然后直接：
+`pi-tern` 必须在 **Tern 的窗格**里运行（它要连 Tern 的 TSP 连接来画界面，工作目录就是你给 pi 的项目目录）。所有参数原样透传给 pi：
 
 ```sh
-pi-tern --continue
+# 在 Tern 的标签页里直接运行
+pi-tern
+pi-tern --continue                          # 恢复本目录上一个会话
+pi-tern --model ginka/deepseek-v4.1-flash -e ./my-extension.ts
+
+# 或者从终端里开一个 Tern 标签页
+tern new tab --no-agent --cwd D:/path/to/project -- pi-tern --continue
 ```
 
-不在 Tern 里（或 `TERN_TSP=0`）时，`pi-tern` 会直接执行 `pi` 本身（回退到 pi 的 ANSI TUI）。
+不在 Tern 里（或设置 `TERN_TSP=0`）时，它会回退成直接执行 `pi` 本身（继承 pi 原来的 ANSI TUI），所以把 `pi` 命令别名到 `pi-tern` 也不会出错：
+
+```sh
+alias pi=pi-tern            # 只有 Tern 里是漂亮界面，其它终端还是 pi
+```
 
 调试日志：设置环境变量 `PI_TERN_DEBUG=1`（写到 `cwd/pi-tern.log`），或在工作目录放一个 `.debug` 文件。
 
